@@ -22,6 +22,7 @@ async function open(key, ok) {
   const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12));
   const html = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
   if (ok) await ok();
+  window.__KL_HTML = html;   // 多圖表版面：每一格用同一份網頁
   document.open(); document.write(html); document.close();
 }
 (async () => {
