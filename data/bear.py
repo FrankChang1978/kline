@@ -3,7 +3,7 @@ import json, math, sys, urllib.request, datetime as dt
 UA = {'User-Agent': 'Mozilla/5.0'}
 def get(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=40).read())
 now = dt.datetime.now(dt.timezone.utc); today = now.date()
-start = (today - dt.timedelta(days=60)).isoformat()
+start = '2023-10-01'  # v1.2：抓 2023/10 起的歷史，順便回推每天的燈號（同樣 3 次請求）
 # 1. 鏈上成本：bitcoin-data.com 免費版（不用金鑰，最近 7 天要付費 → 最新一筆約晚 7 天）
 def bd(ep, key):
     a = get(f'https://bitcoin-data.com/v1/{ep}?startday={start}')
@@ -94,3 +94,55 @@ json.dump(st, open('state.json', 'w', encoding='utf-8'), ensure_ascii=False)
 for c in ch: rows.append(dict(項目='變化紀錄', 數值=c['text'], 分數=None, 滿分=None, 資料日=c['date'], 說明=''))
 json.dump(dict(rows=rows, meta=meta), open('bear.json', 'w', encoding='utf-8'), ensure_ascii=False)
 for r in rows: print(r['項目'], '｜', r['數值'], '｜', r['分數'], '｜', r['資料日'])
+
+# ===== 歷史回推（v1.2）：每天只用當天以前的資料；LTH/STH/實現價用當天值（即時版有 7 天延遲）→ bear_hist.json =====
+import bisect
+L, S, P = LTH, STH, RP
+K = []; s = int(dt.datetime(2023, 9, 1, tzinfo=dt.timezone.utc).timestamp() * 1000)
+while True:
+    a = json.loads(urllib.request.urlopen(f'https://www.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&startTime={s}&limit=1000', timeout=30).read())
+    K += a; s = a[-1][0] + 1
+    if len(a) < 1000: break
+now = dt.datetime.now(dt.timezone.utc).timestamp() * 1000
+day = [dict(d=dt.datetime.fromtimestamp(k[0] / 1000, dt.timezone.utc).date().isoformat(), lo=float(k[3]), c=float(k[4]), v=float(k[5]), tb=float(k[9])) for k in K if k[6] < now]
+idx = {x['d']: i for i, x in enumerate(day)}
+def asof(m, d):
+    ks = sorted(k for k in m if k <= d); return m[ks[-1]] if ks else None
+LK = sorted(L); 
+def asofL(m, d, keys):
+    i = bisect.bisect_right(keys, d); return m[keys[i - 1]] if i else None
+SK = sorted(S); PK = sorted(P)
+D5 = [(R[i][0], sum(x[1] for x in R[i - 4:i + 1])) for i in range(4, len(R))]
+out = []
+for i, x in enumerate(day):
+    d = x['d']
+    if d < '2024-02-15': continue
+    Lv = asofL(L, d, LK); Sv = asofL(S, d, SK); Pv = asofL(P, d, PK)
+    cut = (dt.date.fromisoformat(d) - dt.timedelta(days=30)).isoformat()
+    w30 = [y for y in day[max(0, i - 29):i + 1]]
+    wick = [y for y in w30 if y['lo'] < asofL(L, y['d'], LK)]
+    near = abs(x['c'] / Lv - 1) <= 0.10
+    A = 25 if wick else 15 if near else 0
+    s7 = asofL(S, (dt.date.fromisoformat(d) - dt.timedelta(days=7)).isoformat(), SK); Bd = Sv < s7; B = 15 if Bd else 0
+    Rt = [r for r in R if r[0] < d]  # ETF 當天 UTC 收盤時還沒公布 → 只用前一天以前
+    if len(Rt) < 30: continue
+    fl = sorted(r[1] for r in Rt); P2 = fl[int(0.02 * (len(fl) - 1))]
+    S5t = [v for v in D5 if v[0] < d]; s5s = sorted(v for _, v in S5t); P5 = s5s[int(0.05 * (len(s5s) - 1))]; s5d = dict(S5t)
+    ext = [j for j, r in enumerate(Rt) if r[0] > cut and (r[1] <= P2 or s5d.get(r[0], 0) <= P5)]
+    C1 = bool(ext)
+    def wn(j):
+        a = Rt[max(0, j - 10)][0]; b = Rt[j + 10][0] if j + 10 < len(Rt) else d
+        return any(a <= y['d'] <= b and y['d'] <= d and y['lo'] <= asofL(L, y['d'], LK) * 1.03 for y in day)
+    C2 = any(wn(j) for j in ext)
+    s5w = [v for dd, v in S5t if dd > cut]; peak = min(s5w) if s5w else 0; s5n = S5t[-1][1]
+    C3 = peak < 0 and max(0, -s5n) / -peak <= 0.5 and x['c'] <= Lv * 1.10
+    a3 = day[max(0, i - 2):i + 1]; r72 = sum(2 * y['tb'] - y['v'] for y in a3) / sum(y['v'] for y in a3)
+    Dv = 30 * min(1, max(0, (r72 + 0.02) / 0.04))
+    lamp = 0
+    if wick or near: lamp = 1
+    if wick and C1 and C2: lamp = 2
+    if C1 and C2 and C3 and Bd: lamp = 3
+    if lamp == 3 and Dv >= 15: lamp = 4
+    out.append(dict(d=d, c=round(x['c']), lamp=lamp, score=round(A + B + 10 * (C1 + C2 + C3) + Dv), A=A, B=B, C=10 * (C1 + C2 + C3), D=round(Dv, 1), c1=x['c'] > Pv, c2=x['c'] > Sv and x['c'] > Lv, L=round(Lv), S=round(Sv), RP=round(Pv)))
+json.dump(dict(cols=['d','lamp','score','A','B','C','D','c1','c2'], rows=[[o['d'],o['lamp'],o['score'],o['A'],o['B'],o['C'],o['D'],int(o['c1']),int(o['c2'])] for o in out]), open('bear_hist.json','w'), separators=(',',':'))
+print('歷史', len(out), '天')
