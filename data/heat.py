@@ -19,14 +19,15 @@ for i, x in enumerate(day):
     if k < 40: continue
     past30 = sorted(v for v in s30[:k] if v is not None)
     cold = round(100 * bisect.bisect_left(past30, s30[k]) / len(past30)) if len(past30) >= 30 else None
+    p10 = round(past30[int(.10 * (len(past30) - 1))]) if len(past30) >= 30 else None
     P98 = sorted(f[:k])[int(.98 * (k - 1))]; p5 = sorted(v for v in s5[:k] if v is not None); P95 = p5[int(.95 * (len(p5) - 1))]
     hi = max(y['h'] for y in day[max(0, i - 364):i + 1])
     c1 = x['c'] >= hi * 0.95
     c2 = any(f[j] >= P98 or (s5[j] is not None and s5[j] >= P95) for j in range(max(0, k - 9), k + 1))
     a3 = day[max(0, i - 2):i + 1]; r72 = sum(2 * y['tb'] - y['v'] for y in a3) / sum(y['v'] for y in a3)
     c3 = r72 < 0
-    rows.append([d, cold, round(s30[k]), int(c1) + int(c2) + int(c3), int(c1), int(c2), int(c3), round(r72 * 100, 1), round(s5[k]), fd[k]])
+    rows.append([d, cold, round(s30[k]), int(c1) + int(c2) + int(c3), int(c1), int(c2), int(c3), round(r72 * 100, 1), round(s5[k]), fd[k], p10])
 json.dump({'updated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),
-           'cols': ['d', 'cold', 's30', 'hot', 'nearHi', 'climax', 'spotSell', 'r72', 's5', 'etfDate'],
+           'cols': ['d', 'cold', 's30', 'hot', 'nearHi', 'climax', 'spotSell', 'r72', 's5', 'etfDate', 'p10'] ,
            'note': '門檻暫定：過冷＝30日累計分位≤10；過熱＝三條件全中。ETF 時代只有這一輪，全部是假設。', 'rows': rows}, open('heat.json', 'w'), ensure_ascii=False, separators=(',', ':'))
 print(len(rows), rows[-1])
