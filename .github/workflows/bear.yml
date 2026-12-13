@@ -1,0 +1,31 @@
+name: 熊底狀態燈（每天重算，存 data/bear.json）
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/bear.yml', 'data/bear.py']
+  schedule:
+    - cron: '17 1 * * *'
+    - cron: '17 14 * * *'
+permissions:
+  contents: write
+concurrency: bear
+jobs:
+  bear:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 計算
+        run: |
+          cd data
+          cp bear_state.json prev.json 2>/dev/null || true
+          python3 bear.py
+          mv state.json bear_state.json
+          rm -f prev.json
+      - name: commit
+        run: |
+          git config user.name 'bear-bot'
+          git config user.email 'bear-bot@users.noreply.github.com'
+          git add data/bear.json data/bear_state.json
+          git diff --cached --quiet && echo '沒有變動' && exit 0
+          git commit -m "熊底狀態燈更新 $(date -u +%F' '%H:%M)UTC"
+          git pull --rebase origin main && git push

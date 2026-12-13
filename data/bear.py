@@ -1,0 +1,96 @@
+# 熊底狀態燈 v1（2026-12-13，門檻與權重全部暫定）。輸出 bear.json：{rows:[成分明細], meta:[程式碼、來源]}
+import json, math, sys, urllib.request, datetime as dt
+UA = {'User-Agent': 'Mozilla/5.0'}
+def get(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=40).read())
+now = dt.datetime.now(dt.timezone.utc); today = now.date()
+start = (today - dt.timedelta(days=60)).isoformat()
+# 1. 鏈上成本：bitcoin-data.com 免費版（不用金鑰，最近 7 天要付費 → 最新一筆約晚 7 天）
+def bd(ep, key):
+    a = get(f'https://bitcoin-data.com/v1/{ep}?startday={start}')
+    return {x['d']: float(x[key]) for x in a if x.get(key) not in (None, '')}
+LTH = bd('lth-realized-price', 'lthRealizedPrice'); STH = bd('sth-realized-price', 'sthRealizedPrice'); RP = bd('realized-price', 'realizedPrice')
+ld = max(LTH); sd = max(STH); rd = max(RP)
+def asof(m, d):  # 那天或之前最近一筆
+    ks = [k for k in m if k <= d]; return m[max(ks)] if ks else None
+# 2. ETF：Farside → kline 倉庫 data/etf.json（GitHub 小程式每天抓 4 次）
+E = get('https://raw.githubusercontent.com/FrankChang1978/kline/main/data/etf.json'); R = E['rows']
+# 3. 幣安現貨 BTCUSDT 日K、1小時K（公開 API）
+B = 'https://www.binance.com'
+K = get(f'{B}/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60')
+days = [dict(d=dt.datetime.fromtimestamp(k[0] / 1000, dt.timezone.utc).date().isoformat(), lo=float(k[3]), c=float(k[4]), closed=k[6] < now.timestamp() * 1000) for k in K]
+H = get(f'{B}/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=72')
+V = sum(float(x[5]) for x in H); TB = sum(float(x[9]) for x in H); r72 = (2 * TB - V) / V
+FR = get(f'{B}/fapi/v1/fundingRate?symbol=BTCUSDT&limit=3')
+price = days[-1]['c']; pd = days[-1]['d']
+L = asof(LTH, pd); S = asof(STH, pd); RPv = asof(RP, pd)
+# A 價格 vs LTH（插針＝日K最低價 < 當天 LTH；附近＝收盤在 LTH ±10%）
+w30 = [x for x in days if x['d'] > (today - dt.timedelta(days=30)).isoformat()]
+wick = [x for x in w30 if x['lo'] < asof(LTH, x['d'])]
+near = abs(price / L - 1) <= 0.10
+A = 25 if wick else 15 if near else 0
+# B STH 下移（最新一筆比 7 天前低）
+s7 = asof(STH, (dt.date.fromisoformat(sd) - dt.timedelta(days=7)).isoformat())
+Bdown = STH[sd] < s7; Bs = 15 if Bdown else 0
+# C ETF 投降旗標
+fl = sorted(x[1] for x in R); P2 = fl[int(0.02 * (len(fl) - 1))]
+S5 = [(R[i][0], sum(x[1] for x in R[i - 4:i + 1])) for i in range(4, len(R))]; s5s = sorted(v for _, v in S5); P5 = s5s[int(0.05 * (len(s5s) - 1))]
+cut = (today - dt.timedelta(days=30)).isoformat()
+ext = [i for i, (d, f) in enumerate(R) if d > cut and (f <= P2 or dict(S5).get(d, 0) <= P5)]
+C1 = bool(ext)
+def wick_near(i):
+    a, b = R[max(0, i - 10)][0], R[min(len(R) - 1, i + 10)][0]
+    b = (dt.date.fromisoformat(b) + dt.timedelta(days=3)).isoformat() if i + 10 >= len(R) else b
+    return any(a <= x['d'] <= b and x['lo'] <= asof(LTH, x['d']) * 1.03 for x in days)
+C2 = any(wick_near(i) for i in ext)
+s5w = [v for d, v in S5 if d > cut]; peak = min(s5w); s5now = S5[-1][1]
+shrink = max(0.0, -s5now) / -peak if peak < 0 else 1.0
+C3 = peak < 0 and shrink <= 0.5 and price <= L * 1.10
+Cs = 10 * (C1 + C2 + C3)
+# D 現貨真買盤（連續計分）：72 小時淨買比 −2% 以下 0 分、+2% 以上 30 分，中間線性
+Ds = 30 * min(1, max(0, (r72 + 0.02) / 0.04))
+score = A + Bs + Cs + Ds
+lamp = 0
+if wick or near: lamp = 1
+if wick and C1 and C2: lamp = 2
+if C1 and C2 and C3 and Bdown: lamp = 3
+if lamp == 3 and Ds >= 15: lamp = 4
+conf1 = price > RPv; conf2 = price > S and price > L
+rec1 = min(x[1] for x in R[:-1]); rec5 = min(v for _, v in S5[:-1])
+invalid = price < 40833 and (R[-1][1] < rec1 or s5now < rec5)
+NAMES = {0: '不在熊底區', 1: '熊底區觀察', 2: '投降發生', 3: '賣家枯竭', 4: '熊底成立'}
+status = '作廢（插針判斷作廢）' if invalid else ('熊市終結（站上 STH）' if conf2 else ('確認 1：站回實現價' if conf1 else f'燈 {lamp}：{NAMES[lamp]}'))
+f0 = lambda v: f'{v:,.0f}'
+rows = [
+ dict(項目='狀態', 數值=status, 分數=round(score), 滿分=100, 資料日=pd, 說明='熊底分數＝A＋B＋C＋D'),
+ dict(項目='A 價格 vs LTH', 數值=f'收 {f0(price)}／LTH {f0(L)}（{(price / L - 1) * 100:+.1f}%）；近30天插針 {len(wick)} 天' + (f'，最低 {f0(min(x["lo"] for x in wick))}（{min(wick, key=lambda x: x["lo"])["d"]}）' if wick else ''), 分數=A, 滿分=25, 資料日=f'價 {pd}／LTH {ld}', 說明='插針 25、收盤在 LTH ±10% 為 15'),
+ dict(項目='B STH 下移', 數值=f'STH {f0(STH[sd])} vs 7 天前 {f0(s7)}（{(STH[sd] / s7 - 1) * 100:+.1f}%）', 分數=Bs, 滿分=15, 資料日=sd, 說明='比 7 天前低＝下移。⚠ STH 延遲 7 天，實際值較低'),
+ dict(項目='C ETF 投降旗標', 數值=f'①極端流出 {"成立" if C1 else "未成立"}（單日≤{f0(P2)}M 或5日≤{f0(P5)}M）；②LTH附近插針 {"成立" if C2 else "未成立"}；③衰竭 {"成立" if C3 else "未成立"}（5日累計 {f0(s5now)}M，高峰 {f0(peak)}M，流出剩 {shrink * 100:.0f}%）', 分數=Cs, 滿分=30, 資料日=R[-1][0], 說明='三條同時成立才亮旗；轉流入只算衰竭的極端，不另加分'),
+ dict(項目='D 現貨真買盤', 數值=f'幣安現貨 72 小時淨買比 {r72 * 100:+.2f}%', 分數=round(Ds, 1), 滿分=30, 資料日=now.strftime('%Y-%m-%d %H:%M UTC'), 說明='30×(淨買比+2%)÷4%，上下限 0～30'),
+ dict(項目='確認 1 實現價', 數值=f'實現價 {f0(RPv)}，收盤 {(price / RPv - 1) * 100:+.1f}%', 分數=None, 滿分=None, 資料日=rd, 說明='收盤站上＝第一道確認。⚠ 延遲 7 天，實際值較低（熊市中實現價逐日下移），當天值請對照 bitbo'),
+ dict(項目='確認 2 STH', 數值=f'STH {f0(S)}，收盤 {(price / S - 1) * 100:+.1f}%', 分數=None, 滿分=None, 資料日=sd, 說明='收盤站上 STH（且在 LTH 上）＝熊市終結。⚠ 延遲 7 天，實際值較低（STH 下移中），當天值請對照 bitbo'),
+ dict(項目='作廢條件', 數值='觸發' if invalid else '未觸發', 分數=None, 滿分=None, 資料日=pd, 說明='收盤 < 40,833 且 ETF 流出創新高'),
+ dict(項目='資金費率（參考）', 數值=' / '.join(f"{float(x['fundingRate']) * 100:+.4f}%" for x in FR), 分數=None, 滿分=None, 資料日=dt.datetime.fromtimestamp(FR[-1]['fundingTime'] / 1000, dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'), 說明='只參考，不計分'),
+]
+meta = [dict(label='bear.py', value=open(__file__, encoding='utf-8').read(), type='code', lang='python'),
+        dict(label='來源', value='LTH／STH／實現價：bitcoin-data.com 免費版（晚約 7 天）；ETF：Farside（kline 倉庫 data/etf.json）；價格、現貨淨買、資費：幣安公開 API'),
+        dict(label='算出時間', value=now.strftime('%Y-%m-%d %H:%M UTC'))]
+# 變化紀錄（v1.1）：跟上次（prev.json）比，燈號、狀態、各條件或分數 ±5 以上有變就記下日期與原因；保留最近 20 筆
+import os
+st = dict(status=status, lamp=lamp, score=round(score), A=A, B=Bs, C1=C1, C2=C2, C3=C3, Dpos=Ds > 0, D15=Ds >= 15, invalid=invalid, conf1=conf1, conf2=conf2)
+prev = json.load(open('prev.json', encoding='utf-8')) if os.path.exists('prev.json') else None
+ch = list(prev.get('changes', [])) if prev else []
+if prev:
+    LAB = dict(status='狀態', A='A 價格分', B='B STH 下移分', C1='C① 極端流出', C2='C② LTH 附近插針', C3='C③ 流出衰竭', Dpos='D 現貨真買盤轉正（>0 分）', D15='D 現貨真買盤 ≥15 分', invalid='作廢條件', conf1='確認 1 站回實現價', conf2='確認 2 站上 STH')
+    why = []
+    for k, lab in LAB.items():
+        a, b = prev.get(k), st[k]
+        if a is None or a == b: continue
+        if isinstance(b, bool): why.append(f'{lab}：{"成立" if b else "取消"}')
+        else: why.append(f'{lab}：{a} → {b}')
+    if prev.get('score') is not None and abs(st['score'] - prev['score']) >= 5: why.append(f'熊底分數 {prev["score"]} → {st["score"]}')
+    if why: ch.insert(0, dict(date=pd, text='；'.join(why)))
+ch = ch[:20]; st['changes'] = ch; st['at'] = now.strftime('%Y-%m-%d %H:%M UTC')
+json.dump(st, open('state.json', 'w', encoding='utf-8'), ensure_ascii=False)
+for c in ch: rows.append(dict(項目='變化紀錄', 數值=c['text'], 分數=None, 滿分=None, 資料日=c['date'], 說明=''))
+json.dump(dict(rows=rows, meta=meta), open('bear.json', 'w', encoding='utf-8'), ensure_ascii=False)
+for r in rows: print(r['項目'], '｜', r['數值'], '｜', r['分數'], '｜', r['資料日'])
