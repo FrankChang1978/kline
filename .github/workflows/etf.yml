@@ -1,0 +1,27 @@
+name: ETF 資金流（每天抓 Farside，存 data/etf.json）
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/etf.yml', 'data/etf.py']
+  schedule:
+    - cron: '30 23 * * *'
+    - cron: '0 2 * * *'
+    - cron: '0 6 * * *'
+    - cron: '0 13 * * *'
+permissions:
+  contents: write
+concurrency: etf
+jobs:
+  etf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 data/etf.py
+      - name: commit
+        run: |
+          git config user.name 'etf-bot'
+          git config user.email 'etf-bot@users.noreply.github.com'
+          git add data/etf.json
+          git diff --cached --quiet && echo '沒有變動' && exit 0
+          git commit -m "ETF 資金流更新 $(date -u +%F' '%H:%M)UTC"
+          git pull --rebase origin main && git push
