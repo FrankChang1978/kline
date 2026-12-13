@@ -1,8 +1,8 @@
-name: 熊底狀態燈（每天重算，存 data/bear.json）
+name: 熊底狀態燈＋ETF冷熱計（每天重算，存 data/bear.json、data/heat.json）
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/bear.yml', 'data/bear.py']
+    paths: ['.github/workflows/bear.yml', 'data/bear.py', 'data/heat.py']
   schedule:
     - cron: '17 1 * * *'
     - cron: '17 14 * * *'
@@ -21,11 +21,12 @@ jobs:
           python3 bear.py
           mv state.json bear_state.json
           rm -f prev.json
+          python3 heat.py
       - name: commit
         run: |
           git config user.name 'bear-bot'
           git config user.email 'bear-bot@users.noreply.github.com'
-          git add data/bear.json data/bear_state.json data/bear_hist.json
+          git add data/bear.json data/bear_state.json data/bear_hist.json data/heat.json
           git diff --cached --quiet && echo '沒有變動' && exit 0
           git commit -m "熊底狀態燈更新 $(date -u +%F' '%H:%M)UTC"
           git pull --rebase origin main && git push
