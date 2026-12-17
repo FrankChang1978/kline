@@ -1,4 +1,4 @@
-# 熊底狀態燈 v1.3（2026-12-17：熊市結束改用新四條，STH 降為參考；燈 0～4 門檻與權重不變，全部暫定）。輸出 bear.json：{rows:[成分明細], meta:[程式碼、來源]}
+# 熊底狀態燈 v1.4（2026-12-17：加牛市回調區＝收盤在實現價上方且比 STH 低 15% 以上；v1.3 熊市結束新四條；燈 0～4 門檻與權重不變，全部暫定）。輸出 bear.json：{rows:[成分明細], meta:[程式碼、來源]}
 import json, math, sys, urllib.request, datetime as dt
 UA = {'User-Agent': 'Mozilla/5.0'}
 def get(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=40).read())
@@ -80,6 +80,8 @@ armed = any(x['d'] > yago and (x['lo'] < asof(LTH, x['d']) or abs(x['c'] / asof(
 bearEnd = armed and E1 and E2 and E3 and E4
 nE = E1 + E2 + E3 + E4
 stage = 6 if bearEnd else 5 if conf1 else lamp
+PB = 0.85  # v1.4 牛市回調區門檻（暫定）
+pull = price > RPv and price < S * PB
 NAMES = {0: '不在熊底區', 1: '熊底區觀察', 2: '投降發生', 3: '賣家枯竭', 4: '熊底成立'}
 status = '作廢（插針判斷作廢）' if invalid else ('熊市結束（新定義 v1.3）' if bearEnd else ('確認 1：站回實現價' if conf1 else f'燈 {lamp}：{NAMES[lamp]}'))
 f0 = lambda v: f'{v:,.0f}'
@@ -91,6 +93,7 @@ rows = [
  dict(項目='D 現貨真買盤', 數值=f'幣安現貨 72 小時淨買比 {r72 * 100:+.2f}%', 分數=round(Ds, 1), 滿分=30, 資料日=now.strftime('%Y-%m-%d %H:%M UTC'), 說明='30×(淨買比+2%)÷4%，上下限 0～30', 現值=round(r72 * 100, 2)),
  dict(項目='確認 1 實現價', 數值=f'實現價 {f0(RPv)}，收盤 {(price / RPv - 1) * 100:+.1f}%', 分數=None, 滿分=None, 資料日=rd, 說明='收盤站上＝第一道確認。⚠ 延遲 7 天，實際值較低（熊市中實現價逐日下移），當天值請對照 bitbo', 現值=round(price), 參考=round(RPv)),
  dict(項目='熊市結束（新）', 數值=f'{nE}/4 條成立' + ('' if armed else '（一年內未亮過燈，未啟動）') + f'：①站上實現價連續 {E1n} 天（需 3）；②在 LTH 上方連續 {E2n} 天（需 14）；③14 日淨買比 {nb14 * 100:+.2f}% vs 180 天中位數 {nbmed * 100:+.2f}%；④ETF 已 {etfquiet} 個交易日無極端流出（需 20）', 分數=int(nE), 滿分=4, 資料日=pd, 說明='v1.3 新定義：四條同時成立＝熊市結束；要一年內亮過燈 1 以上才啟動', E1=int(E1), E2=int(E2), E3=int(E3), E4=int(E4), E1天=E1n, E2天=E2n, 淨買14=round(nb14 * 100, 2), 淨買中位=round(nbmed * 100, 2), ETF靜默=etfquiet, 啟動=int(armed), 現值=round(price), 參考=round(RPv)),
+ dict(項目='牛市回調區', 數值=('成立' if pull else '未成立') + f'：收 {f0(price)}，實現價 {f0(RPv)}（{(price / RPv - 1) * 100:+.1f}%），STH {f0(S)}（{(price / S - 1) * 100:+.1f}%，門檻 −15%）', 分數=int(pull), 滿分=1, 資料日=sd, 說明='v1.4：收盤在實現價上方、且比 STH 新手成本低 15% 以上＝牛市大回調區（新手虧 15%＋、整體結構還在）。跌破實現價就交給熊底燈。門檻暫定', 現值=round(price), 參考=round(S * PB), 實現價=round(RPv)),
  dict(項目='STH 參考（舊確認二）', 數值=f'STH {f0(S)}，收盤 {(price / S - 1) * 100:+.1f}%；站上 STH {"成立" if conf2 else "未成立"}', 分數=None, 滿分=None, 資料日=sd, 說明='v1.3 起只當成本結構參考，不再代表熊市結束（ETF 後站回 STH 7 次有 3 次是假訊號，且偏晚）。⚠ 延遲 7 天', 現值=round(price), 參考=round(S)),
  dict(項目='作廢條件', 數值='觸發' if invalid else '未觸發', 分數=None, 滿分=None, 資料日=pd, 說明='收盤 < 40,833 且 ETF 流出創新高'),
  dict(項目='資金費率（參考）', 數值=' / '.join(f"{float(x['fundingRate']) * 100:+.4f}%" for x in FR), 分數=None, 滿分=None, 資料日=dt.datetime.fromtimestamp(FR[-1]['fundingTime'] / 1000, dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC'), 說明='只參考，不計分'),
@@ -100,11 +103,11 @@ meta = [dict(label='bear.py', value=open(__file__, encoding='utf-8').read(), typ
         dict(label='算出時間', value=now.strftime('%Y-%m-%d %H:%M UTC'))]
 # 變化紀錄（v1.1）：跟上次（prev.json）比，燈號、狀態、各條件或分數 ±5 以上有變就記下日期與原因；保留最近 20 筆
 import os
-st = dict(status=status, lamp=lamp, score=round(score), A=A, B=Bs, C1=C1, C2=C2, C3=C3, Dpos=Ds > 0, D15=Ds >= 15, invalid=invalid, conf1=conf1, conf2=conf2, bearEnd=bearEnd, E1=E1, E2=E2, E3=E3, E4=E4, ver='1.3')
+st = dict(status=status, lamp=lamp, score=round(score), A=A, B=Bs, C1=C1, C2=C2, C3=C3, Dpos=Ds > 0, D15=Ds >= 15, invalid=invalid, conf1=conf1, conf2=conf2, bearEnd=bearEnd, E1=E1, E2=E2, E3=E3, E4=E4, pull=pull, ver='1.3')
 prev = json.load(open('prev.json', encoding='utf-8')) if os.path.exists('prev.json') else None
 ch = list(prev.get('changes', [])) if prev else []
 if prev:
-    LAB = dict(status='狀態', A='A 價格分', B='B STH 下移分', C1='C① 極端流出', C2='C② LTH 附近插針', C3='C③ 流出衰竭', Dpos='D 現貨真買盤轉正（>0 分）', D15='D 現貨真買盤 ≥15 分', invalid='作廢條件', conf1='確認 1 站回實現價', conf2='STH 參考：站上 STH', bearEnd='熊市結束（新定義）', E1='新①站穩實現價', E2='新②站穩 LTH', E3='新③真買盤高於中位數', E4='新④ETF 無極端流出 20 日')
+    LAB = dict(status='狀態', A='A 價格分', B='B STH 下移分', C1='C① 極端流出', C2='C② LTH 附近插針', C3='C③ 流出衰竭', Dpos='D 現貨真買盤轉正（>0 分）', D15='D 現貨真買盤 ≥15 分', invalid='作廢條件', conf1='確認 1 站回實現價', conf2='STH 參考：站上 STH', bearEnd='熊市結束（新定義）', E1='新①站穩實現價', E2='新②站穩 LTH', E3='新③真買盤高於中位數', E4='新④ETF 無極端流出 20 日', pull='牛市回調區')
     why = []
     for k, lab in LAB.items():
         a, b = prev.get(k), st[k]
@@ -186,7 +189,7 @@ for i, x in enumerate(day):
     lampdays.append((d, lamp))
     arm = any(dd > yg and lv >= 1 for dd, lv in lampdays)
     be = arm and k1 >= 3 and k2 >= 14 and e3 and e4
-    out.append(dict(be=int(be), ne=int((k1 >= 3) + (k2 >= 14) + e3 + e4), d=d, c=round(x['c']), lamp=lamp, score=round(A + B + 10 * (C1 + C2 + C3) + Dv), A=A, B=B, C=10 * (C1 + C2 + C3), D=round(Dv, 1), c1=x['c'] > Pv, c2=x['c'] > Sv and x['c'] > Lv, L=round(Lv), S=round(Sv), RP=round(Pv)))
+    out.append(dict(pb=int(x['c'] > Pv and x['c'] < Sv * PB), be=int(be), ne=int((k1 >= 3) + (k2 >= 14) + e3 + e4), d=d, c=round(x['c']), lamp=lamp, score=round(A + B + 10 * (C1 + C2 + C3) + Dv), A=A, B=B, C=10 * (C1 + C2 + C3), D=round(Dv, 1), c1=x['c'] > Pv, c2=x['c'] > Sv and x['c'] > Lv, L=round(Lv), S=round(Sv), RP=round(Pv)))
 EF = dict((r[0], r[1]) for r in R); E5 = dict(D5)
-json.dump(dict(cols=['d','lamp','score','A','B','C','D','c1','c2','c','L','S','RP','etf','etf5','be','ne'], rows=[[o['d'],o['lamp'],o['score'],o['A'],o['B'],o['C'],o['D'],int(o['c1']),int(o['c2']),o['c'],o['L'],o['S'],o['RP'],EF.get(o['d']),E5.get(o['d']),o['be'],o['ne']] for o in out]), open('bear_hist.json','w'), separators=(',',':'))
+json.dump(dict(cols=['d','lamp','score','A','B','C','D','c1','c2','c','L','S','RP','etf','etf5','be','ne','pb'], rows=[[o['d'],o['lamp'],o['score'],o['A'],o['B'],o['C'],o['D'],int(o['c1']),int(o['c2']),o['c'],o['L'],o['S'],o['RP'],EF.get(o['d']),E5.get(o['d']),o['be'],o['ne'],o['pb']] for o in out]), open('bear_hist.json','w'), separators=(',',':'))
 print('歷史', len(out), '天')
